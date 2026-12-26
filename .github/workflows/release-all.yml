@@ -14,6 +14,11 @@ on:
 permissions:
   contents: write
 
+# 串行排队执行，避免连续发版并行构建时旧版本晚完成并抢占 Latest 标记
+concurrency:
+  group: release-all
+  cancel-in-progress: false
+
 jobs:
   build:
     strategy:
@@ -311,5 +316,28 @@ jobs:
           name: ZLink ${{ inputs.tag }}
           body_path: release-notes.md
           files: dist/**
+          # 不默认抢占 Latest，改由下一步按版本号高低决定是否标记为 Latest
+          make_latest: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Mark latest release only if version is higher
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          LATEST_TAG="$(gh api repos/${{ github.repository }}/releases/latest --jq '.tag_name' 2>/dev/null || echo '')"
+          if [ -z "$LATEST_TAG" ] || [ "$LATEST_TAG" = "$TAG" ]; then
+            gh release edit "$TAG" -R "${{ github.repository }}" --latest
+            echo "Marked $TAG as latest"
+            exit 0
+          fi
+          HIGHEST="$(printf '%s\n%s\n' "v${TAG#v}" "v${LATEST_TAG#v}" | sort -V | tail -n 1)"
+          if [ "$HIGHEST" = "v${TAG#v}" ]; then
+            gh release edit "$TAG" -R "${{ github.repository }}" --latest
+            echo "Marked $TAG as latest (higher than $LATEST_TAG)"
+          else
+            echo "Keep $LATEST_TAG as latest ($TAG is older or equal)"
+          fi
